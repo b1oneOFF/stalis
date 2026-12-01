@@ -90,6 +90,10 @@ function createWindow() {
       try {
         const script = fs.readFileSync(SMOKE, 'utf8');
         const res = await win.webContents.executeJavaScript(script);
+        if (process.env.STALIS_SHOT) {
+          await new Promise((r) => setTimeout(r, 800));
+          fs.writeFileSync(process.env.STALIS_SHOT, (await win.webContents.capturePage()).toPNG());
+        }
         process.stdout.write(`SMOKE_RESULT ${JSON.stringify(res)}\nSMOKE_LOGS ${JSON.stringify(logs.filter((l) => !l.startsWith('[info]')).slice(0, 20))}\n`);
       } catch (err) { process.stdout.write(`SMOKE_ERROR ${err.stack || err}\n`); }
       app.exit(0);
