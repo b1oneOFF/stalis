@@ -154,10 +154,18 @@ let allowClose = false;
 let updater = null;
 function sendUpdate(state, extra = {}) { if (win && !win.isDestroyed()) win.webContents.send('update-status', { state, ...extra }); }
 function setupUpdater() {
-  if (!app.isPackaged || SMOKE) return;
+  // test : STALIS_UPDATE_TEST=1.0.0 fait croire à l'app qu'elle est en 1.0.0, sans rien télécharger
+  const fakeVersion = process.env.STALIS_UPDATE_TEST;
+  if (!app.isPackaged || (SMOKE && !fakeVersion)) return;
   try {
     ({ autoUpdater: updater } = require('electron-updater'));
   } catch (e) { console.warn('electron-updater indisponible', e); return; }
+  if (fakeVersion) {
+    const { SemVer } = require('semver');
+    updater.currentVersion = new SemVer(fakeVersion);
+    updater.autoDownload = false;
+    return;
+  }
   updater.autoDownload = true;
   updater.autoInstallOnAppQuit = true;
   updater.on('update-available', (i) => sendUpdate('downloading', { version: i.version }));
