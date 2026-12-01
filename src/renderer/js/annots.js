@@ -1,6 +1,7 @@
 // Annotations : modèle, géométrie, rendu SVG.
 // Toutes les coordonnées sont en « points vue » : page affichée (avec rotation), échelle 1, origine en haut à gauche.
 import { getStroke } from 'perfect-freehand';
+import { measureSvg, labelGeom, measureValue } from './measure.js';
 
 let idSeq = 0;
 export const uid = (p = 'a') => `${p}${Date.now().toString(36)}${(idSeq++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -119,6 +120,13 @@ export function bbox(a) {
       const r = a.width / 2;
       return { x: x0 - r, y: y0 - r, w: x1 - x0 + 2 * r, h: y1 - y0 + 2 * r };
     }
+    case 'measure': {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const p of a.points) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
+      if (a.points.length >= 2) { const L = labelGeom(a); const r = Math.max(L.w, L.h) / 2; x0 = Math.min(x0, L.cx - r); y0 = Math.min(y0, L.cy - r); x1 = Math.max(x1, L.cx + r); y1 = Math.max(y1, L.cy + r); }
+      const r = (a.width || 1.5) + 6;
+      return { x: x0 - r, y: y0 - r, w: x1 - x0 + 2 * r, h: y1 - y0 + 2 * r };
+    }
     case 'note': return { x: a.x, y: a.y, w: 22, h: 22 };
     case 'text': return { x: a.x, y: a.y, w: a.w, h: textLayout(a).h };
     default: return { x: a.x, y: a.y, w: a.w, h: a.h };
@@ -132,7 +140,7 @@ export function translated(a, dx, dy) {
     case 'ink': b.points = a.points.map((p) => [p[0] + dx, p[1] + dy, p[2]]); break;
     case 'highlight': b.rects = a.rects.map(([x, y, w, h]) => [x + dx, y + dy, w, h]); break;
     case 'line': case 'arrow': b.x1 += dx; b.y1 += dy; b.x2 += dx; b.y2 += dy; break;
-    case 'polygon': b.points = a.points.map((p) => [p[0] + dx, p[1] + dy]); break;
+    case 'polygon': case 'measure': b.points = a.points.map((p) => [p[0] + dx, p[1] + dy]); break;
     default: b.x += dx; b.y += dy;
   }
   return b;
@@ -147,7 +155,7 @@ export function resized(a, from, to) {
     case 'ink': b.points = a.points.map((p) => [mx(p[0]), my(p[1]), p[2]]); break;
     case 'highlight': b.rects = a.rects.map(([x, y, w, h]) => [mx(x), my(y), w * sx, h * sy]); break;
     case 'line': case 'arrow': b.x1 = mx(a.x1); b.y1 = my(a.y1); b.x2 = mx(a.x2); b.y2 = my(a.y2); break;
-    case 'polygon': b.points = a.points.map((p) => [mx(p[0]), my(p[1])]); break;
+    case 'polygon': case 'measure': b.points = a.points.map((p) => [mx(p[0]), my(p[1])]); break;
     case 'note': b.x = to.x; b.y = to.y; break;
     case 'text': b.x = to.x; b.y = to.y; b.w = Math.max(20, to.w); b.h = Math.max(10, to.h); break;
     case 'sign': b.x = to.x; b.y = to.y; b.w = Math.max(4, to.w); b.h = Math.max(4, to.h); b.width = a.width * Math.sqrt(Math.abs(sx * sy)); break;
@@ -209,6 +217,21 @@ export function hitTest(a, x, y, tol = 4) {
       }
       return false;
     }
+    case 'measure': {
+      const p = a.points, n = p.length, closed = a.kind === 'area';
+      for (let i = 0; i < n - (closed ? 0 : 1); i++) { const q = p[(i + 1) % n]; if (distSeg(x, y, p[i][0], p[i][1], q[0], q[1]) <= (a.width || 1.5) / 2 + tol + 1) return true; }
+      if (n >= 2) {
+        const L = labelGeom(a), c = Math.cos(-L.angle), s2 = Math.sin(-L.angle);
+        const u = (x - L.cx) * c - (y - L.cy) * s2, v = (x - L.cx) * s2 + (y - L.cy) * c;
+        if (Math.abs(u) <= L.w / 2 + tol && Math.abs(v) <= L.h / 2 + tol) return true;
+      }
+      if (closed && n > 2) {
+        let inside = false;
+        for (let i = 0, j = n - 1; i < n; j = i++) if ((p[i][1] > y) !== (p[j][1] > y) && x < ((p[j][0] - p[i][0]) * (y - p[i][1])) / (p[j][1] - p[i][1]) + p[i][0]) inside = !inside;
+        return inside;
+      }
+      return false;
+    }
     default: return true; // boîtes pleines : texte, image, note, tampon, signature
   }
 }
@@ -244,6 +267,9 @@ export function annotSvg(a, opts = {}) {
       return `<path ${id} d="${d}" fill="${a.color}" fill-opacity="${op}"/>`;
     }
     case 'highlight':
+      if (a.mode === 'underline' || a.mode === 'strike') {
+        return `<g ${id} fill="${a.color}" fill-opacity="${op}"><g fill-opacity="0">${a.rects.map(([x, y, w, h]) => `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}"/>`).join('')}</g>${markupLines(a).map(([x, y, w, t]) => `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(t)}"/>`).join('')}</g>`;
+      }
       return `<g ${id} fill="${a.color}" fill-opacity="${op}">${a.rects.map(([x, y, w, h]) => `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" rx="1.5"/>`).join('')}</g>`;
     case 'rect': case 'ellipse': {
       const fill = a.fill ? `fill="${a.fill}" fill-opacity="${a.fillOpacity ?? 1}"` : 'fill="none"';
@@ -294,18 +320,27 @@ export function annotSvg(a, opts = {}) {
       const paths = signStrokes(a).map((s) => `<path d="${outlineToPath(inkOutline(s, { width: a.width, pressure: true }))}"/>`).join('');
       return `<g ${id} fill="${a.color}"><rect x="${f(a.x)}" y="${f(a.y)}" width="${f(a.w)}" height="${f(a.h)}" fill="transparent"/>${paths}</g>`;
     }
+    case 'measure':
+      return measureSvg(a, id);
     case 'image':
       return `<image ${id} href="${a.src}" x="${f(a.x)}" y="${f(a.y)}" width="${f(a.w)}" height="${f(a.h)}" preserveAspectRatio="none"/>`;
   }
   return '';
 }
-export const isHighlightLayer = (a) => a.type === 'highlight' || (a.type === 'ink' && a.highlighter);
+// traits de soulignement / barré : [x, y, largeur, épaisseur]
+export function markupLines(a) {
+  return a.rects.map(([x, y, w, h]) => {
+    const t = Math.max(0.8, h * 0.075);
+    return a.mode === 'strike' ? [x, y + h * 0.52 - t / 2, w, t] : [x, y + h * 0.9 - t, w, t];
+  });
+}
+export const isHighlightLayer = (a) => (a.type === 'highlight' && !a.mode) || (a.type === 'highlight' && a.mode === 'highlight') || (a.type === 'ink' && a.highlighter);
 
 export function describe(a) {
   const n = {
-    ink: a.highlighter ? 'Surligneur' : 'Trait', highlight: 'Surlignage', rect: 'Rectangle', ellipse: 'Ellipse', line: 'Ligne', arrow: 'Flèche',
-    polygon: 'Polygone', text: a.bg ? 'Texte remplacé' : 'Texte', note: 'Note', mark: 'Coche', sign: 'Signature', image: 'Image',
+    ink: a.highlighter ? 'Surligneur' : 'Trait', highlight: a.mode === 'underline' ? 'Soulignement' : a.mode === 'strike' ? 'Texte barré' : 'Surlignage', rect: 'Rectangle', ellipse: 'Ellipse', line: 'Ligne', arrow: 'Flèche',
+    measure: a.kind === 'area' ? 'Surface' : a.kind === 'path' ? 'Longueur' : 'Distance', polygon: 'Polygone', text: a.bg ? 'Texte remplacé' : 'Texte', note: 'Note', mark: 'Coche', sign: 'Signature', image: 'Image',
   }[a.type] || a.type;
-  const t = a.type === 'text' || a.type === 'note' ? (a.text || '').trim().slice(0, 60) : '';
+  const t = a.type === 'measure' ? measureValue(a).main : a.type === 'text' || a.type === 'note' ? (a.text || '').trim().slice(0, 60) : '';
   return { name: n, text: t };
 }

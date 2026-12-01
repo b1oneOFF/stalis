@@ -1,7 +1,7 @@
 {
   "name": "stalis",
   "productName": "Stalis",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Stalis — annoter et modifier des PDF",
   "main": "src/main/main.js",
   "author": "Stalis",
@@ -12,12 +12,15 @@
     "dist": "node build.mjs && electron-builder --win nsis"
   },
   "devDependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/fra": "^1.0.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "perfect-freehand": "^1.2.3",
-    "electron": "^45.5.0",
-    "electron-builder": "^26.18.0",
-    "esbuild": "^0.28.2"
+    "tesseract.js": "^7.0.0"
   },
   "build": {
     "appId": "com.stalis.pdf",
@@ -59,7 +62,8 @@
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Stalis-Setup-${version}.exe"
     },
     "fileAssociations": [
       {
@@ -69,6 +73,17 @@
         "role": "Editor",
         "icon": "build/icon.ico"
       }
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "b1oneOFF",
+        "repo": "stalis",
+        "releaseType": "release"
+      }
     ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

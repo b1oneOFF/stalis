@@ -10,6 +10,9 @@ import {
   signatureDialog, shortcutsDialog, initTooltips, PALETTE, HL_PALETTE, modalOpen, closeModal, pickPopover,
 } from './ui.js';
 import { Sidebar, Search, bindSidebarContext } from './panels.js';
+import { printDialog } from './print.js';
+import { scaleDialog, askCalibration } from './measureui.js';
+import { ocrDialog, pagesWithoutText, runOcr } from './ocr.js';
 
 const api = window.stalis;
 const DEFAULT_PRESETS = [
@@ -46,7 +49,7 @@ class App {
     this.state = { ...DEFAULT_STATE, ...(s.state || {}), place: null };
     this.state.shape = { ...DEFAULT_STATE.shape, ...(s.state?.shape || {}) };
     this.state.text = { ...DEFAULT_STATE.text, ...(s.state?.text || {}) };
-    if (!['select', 'hand', 'pen', 'eraser', 'text', 'replace', 'note', ...SHAPES].includes(this.state.tool)) this.state.tool = 'pen';
+    if (!['select', 'hand', 'pen', 'eraser', 'text', 'replace', 'note', 'measure', ...SHAPES].includes(this.state.tool)) this.state.tool = 'pen';
     if (!this.settings.presets.find((p) => p.id === this.state.presetId)) this.state.presetId = this.settings.presets[0].id;
 
     document.body.classList.toggle('night', !!this.settings.nightMode);
@@ -63,6 +66,8 @@ class App {
     this.refreshUI();
     setInterval(() => this.recoveryTick(), 4000);
     api.onOpenPath((p) => this.openPath(p));
+    this.version = await api.appVersion?.();
+    api.onUpdateStatus?.((s) => this.onUpdateStatus(s));
     api.onRequestClose(() => this.requestClose());
     for (const p of await api.getPendingOpen()) await this.openPath(p);
     this.checkRecovery();
@@ -92,9 +97,10 @@ class App {
     const v = this.active?.viewer;
     if (v) {
       if (this.state.tool === 'polygon' && tool !== 'polygon' && v.poly) TOOLS.polygon.finish(v, false);
+      if (v.mpoly && tool !== 'measure') TOOLS.measure.cancelAll(v);
       v.clearOverlays();
       v.el.style.cursor = '';
-      if (tool !== 'select') v.clearSelection();
+      if (tool !== 'select') { v.clearSelection(); if (v.textSel) v.setTextSel(null); }
     }
     this.state.tool = tool;
     if (tool !== 'place') this.state.place = null;
@@ -119,7 +125,7 @@ class App {
     renderCtxbar(this);
     document.body.dataset.tool = this.state.tool;
     const v = this.active?.viewer;
-    $('#views').classList.toggle('forms-live', this.state.tool === 'select');
+    $('#views').classList.toggle('forms-live', this.state.tool === 'select' || this.state.tool === 'hand');
     if (v) this.updateZoombar(v);
   }
 
@@ -205,6 +211,7 @@ class App {
       const tab = this.addTab(doc);
       this.addRecent(doc);
       const restored = doc.pages.reduce((n, p) => n + p.annots.length, 0);
+      this.suggestOcr(tab);
       if (restored) toast(`${restored} annotation${restored > 1 ? 's' : ''} Stalis rechargée${restored > 1 ? 's' : ''}, toujours modifiable${restored > 1 ? 's' : ''}`);
       return tab;
     } catch (e) {
@@ -212,6 +219,48 @@ class App {
       if (e?.name === 'PasswordException') toast('Ce PDF est protégé par un mot de passe : Stalis ne peut pas l’ouvrir.', { kind: 'error', ms: 5000 });
       else toast(`Impossible d’ouvrir ${path.split(/[\\/]/).pop()} : ${e.message || e}`, { kind: 'error', ms: 5000 });
     } finally { busy(); }
+  }
+  // ---------- mises à jour
+  onUpdateStatus(s) {
+    this.update = s;
+    if (s.state === 'ready') {
+      toast(`Stalis ${s.version} est prêt à être installé.`, { kind: 'ok', action: 'Redémarrer', onAction: () => this.installUpdate(), ms: 30000 });
+    } else if (s.state === 'downloading' && this._manualCheck) {
+      toast(`Mise à jour ${s.version} trouvée : téléchargement en cours…`);
+    }
+    this._manualCheck = false;
+  }
+  async checkUpdates() {
+    this._manualCheck = true;
+    const r = await api.updateCheck();
+    if (r.state === 'none') toast(`Stalis est à jour (version ${r.version}).`, { kind: 'ok' });
+    else if (r.state === 'dev') toast('Les mises à jour ne fonctionnent que dans l’app installée.');
+    else if (r.state === 'error') toast(`Vérification impossible : ${r.message}`, { kind: 'error', ms: 5000 });
+    else if (r.state === 'downloading') toast(`Mise à jour ${r.version} trouvée : téléchargement en cours…`);
+    this._manualCheck = false;
+  }
+  // enregistre ou abandonne les documents modifiés, puis redémarre sur la nouvelle version
+  async installUpdate() {
+    this.commitEdit();
+    for (const t of this.tabs.slice()) {
+      if (!t.doc.dirty) continue;
+      this.activate(t);
+      const r = await api.confirm({ message: `Enregistrer « ${t.doc.name} » avant la mise à jour ?`, buttons: ['Enregistrer', 'Ne pas enregistrer', 'Annuler'], defaultId: 0, cancelId: 2, type: 'warning' });
+      if (r === 2) return;
+      if (r === 0 && !(await this.save(t))) return;
+      api.recoveryClear(t.doc.id);
+    }
+    api.updateInstall();
+  }
+
+  // PDF scanné (pas de texte) : on propose l'OCR
+  async suggestOcr(tab) {
+    try {
+      const empty = await pagesWithoutText(tab.doc);
+      if (empty.length && empty.length >= Math.ceil(tab.doc.pages.length / 2)) {
+        toast(`Ce PDF semble scanné (${empty.length} page${empty.length > 1 ? 's' : ''} sans texte).`, { action: 'Reconnaître le texte', onAction: () => { this.activate(tab); ocrDialog(this); }, ms: 8000 });
+      }
+    } catch { /* pas de texte lisible */ }
   }
   async openBytes(bytes, name) {
     const doc = await Doc.open(bytes, name, null);
@@ -368,7 +417,7 @@ class App {
     if (this._camRaf) return;
     this._camRaf = requestAnimationFrame(() => { this._camRaf = 0; this.updateZoombar(v); this.positionNotePop(); });
   }
-  onPageChange(v) { this.updateZoombar(v); if (v === this.active?.viewer) this.sidebar.markCurrent(); }
+  onPageChange(v) { this.updateZoombar(v); if (v === this.active?.viewer) { this.sidebar.markCurrent(); if (this.state.tool === 'measure') renderCtxbar(this); } }
   onSelection(v) { if (v === this.active?.viewer) renderCtxbar(this); }
   onFormEdited(v) { v.doc.touch(); }
   closeTransient() { /* popovers fermés via pointerdown global */ }
@@ -584,6 +633,26 @@ class App {
     v.select(page.id, [moved.id]);
   }
 
+  askCalibration(v, page, lenPt) { askCalibration(this, v, page, lenPt); }
+
+  // ---------- texte du PDF sélectionné
+  copyTextSel() {
+    const info = this.active?.viewer?.textSelInfo();
+    if (!info) return false;
+    navigator.clipboard.writeText(info.text).then(() => this.flash('Texte copié'), () => toast('Impossible de copier', { kind: 'error' }));
+    return true;
+  }
+  markupTextSel(mode) {
+    const v = this.active?.viewer;
+    const info = v?.textSelInfo();
+    if (!info) return;
+    const hl = this.currentPreset().kind === 'highlighter' ? this.currentPreset() : this.settings.presets.find((p) => p.kind === 'highlighter');
+    const color = mode === 'highlight' ? (hl?.color || '#ffe14d') : mode === 'underline' ? '#2563eb' : '#e5484d';
+    const a = { id: uid(), type: 'highlight', mode, color, opacity: mode === 'highlight' ? Math.min(0.55, hl?.opacity ?? 0.45) : 1, rects: info.rects };
+    v.doc.addAnnot(info.page, a, { highlight: 'Surlignage', underline: 'Soulignement', strike: 'Texte barré' }[mode]);
+    v.setTextSel(null);
+  }
+
   // ---------- presse-papiers et sélection
   copySelection(cut = false) {
     const v = this.active?.viewer;
@@ -718,6 +787,16 @@ class App {
         this.setTool('pen', { presetId: p.id });
         setTimeout(() => presetEditor(this, tb.querySelector(`[data-preset="${p.id}"]`), p), 0);
       }
+      if (act === 'measure') {
+        const kinds = [['distance', 'Distance', 'ruler'], ['path', 'Longueur (polyligne)', 'path'], ['area', 'Surface', 'area']];
+        menu(btn, [
+          ...kinds.map(([k, label, ic]) => ({ label, icon: ic, key: k === 'distance' ? 'M' : '', run: () => { this.state.measureKind = k; this.setTool('measure'); } })),
+          '-',
+          { label: 'Échelle de la page…', icon: 'scale', run: () => scaleDialog(this) },
+          { label: 'Étalonner sur une cote…', icon: 'ruler', run: () => this.setTool('calibrate') },
+        ]);
+        return;
+      }
       if (act === 'stamps') stampsPopover(this, btn);
       if (act === 'sign') signatureDialog(this);
       if (act === 'image') this.insertImageDialog();
@@ -808,9 +887,11 @@ class App {
       { label: 'Enregistrer', icon: 'save', key: 'Ctrl+S', disabled: !doc, run: () => this.save() },
       { label: 'Enregistrer sous…', key: 'Ctrl+Maj+S', disabled: !doc, run: () => this.save(this.active, { as: true }) },
       { label: 'Exporter une copie aplatie…', icon: 'external', disabled: !doc, run: () => this.save(this.active, { flatten: true }) },
+      { label: 'Imprimer…', icon: 'printer', key: 'Ctrl+P', disabled: !doc, run: () => printDialog(this) },
       { label: 'Afficher dans le dossier', disabled: !doc?.path, run: () => api.showInFolder(doc.path) },
       '-',
       { label: 'Ajouter un PDF à la fin…', icon: 'merge', disabled: !doc, run: () => this.mergePdf(doc.pages.length) },
+      { label: 'Reconnaître le texte (OCR)…', icon: 'ocr', disabled: !doc, run: () => ocrDialog(this) },
       '-',
       { header: 'Préférences' },
       tg('Pages en mode nuit', 'nightMode'),
@@ -819,6 +900,9 @@ class App {
       { label: 'Surligneur aimanté au texte', checked: this.state.snapHighlight, run: () => { this.state.snapHighlight = !this.state.snapHighlight; this.saveState(); this.refreshUI(); } },
       '-',
       { label: 'Raccourcis clavier', icon: 'keyboard', key: '?', run: () => shortcutsDialog() },
+      this.update?.state === 'ready'
+        ? { label: `Installer Stalis ${this.update.version} et redémarrer`, icon: 'update', run: () => this.installUpdate() }
+        : { label: `Rechercher des mises à jour${this.version ? ` · v${this.version}` : ''}`, icon: 'update', run: () => this.checkUpdates() },
     ]);
   }
   undo() {
@@ -890,6 +974,19 @@ class App {
       case 'sel-fill': this.applySel((a) => { if (['rect', 'ellipse', 'polygon'].includes(a.type)) { a.fill = val || null; a.fillOpacity ??= 0.25; } return a; }); break;
       case 'sel-opacity': this.applySel((a) => { a.opacity = num(val) / 100; return a; }, live); return;
       case 'sel-dup': this.duplicateSelection(); break;
+      case 'textsel-copy': this.copyTextSel(); return;
+      case 'textsel-highlight': this.markupTextSel('highlight'); return;
+      case 'textsel-underline': this.markupTextSel('underline'); return;
+      case 'textsel-strike': this.markupTextSel('strike'); return;
+      case 'selmode-rect': st.selectMode = 'rect'; break;
+      case 'scale-open': scaleDialog(this); return;
+      case 'mkind-distance': case 'mkind-path': case 'mkind-area':
+        if (this.active?.viewer.mpoly) TOOLS.measure.cancelAll(this.active.viewer);
+        st.measureKind = act.slice(6); renderToolbar(this); break;
+      case 'measure-color': if (val) st.measure = { ...(st.measure || {}), color: val }; break;
+      case 'eraser-partial': st.eraserMode = 'partial'; break;
+      case 'eraser-object': st.eraserMode = 'object'; break;
+      case 'selmode-lasso': st.selectMode = 'lasso'; break;
       case 'sel-front': this.reorderSelection(true); break;
       case 'sel-back': this.reorderSelection(false); break;
       case 'sel-del': this.deleteSelection(); break;
@@ -907,6 +1004,16 @@ class App {
     const hit = inside && annotAt(v, page, ctx.x, ctx.y);
     const at = { x: e.clientX, y: e.clientY };
     const idx = v.doc.pages.indexOf(page);
+    const ts = v.textSelInfo();
+    if (ts && ts.page.id === page.id && ts.rects.some(([rx, ry, rw, rh]) => ctx.x >= rx - 2 && ctx.x <= rx + rw + 2 && ctx.y >= ry - 2 && ctx.y <= ry + rh + 2)) {
+      menu(at, [
+        { label: 'Copier', icon: 'copy', key: 'Ctrl+C', run: () => this.copyTextSel() },
+        { label: 'Surligner', icon: 'highlighter', run: () => this.markupTextSel('highlight') },
+        { label: 'Souligner', icon: 'text', run: () => this.markupTextSel('underline') },
+        { label: 'Barrer', icon: 'minus', run: () => this.markupTextSel('strike') },
+      ]);
+      return;
+    }
     const pageItems = [
       { label: 'Pivoter la page', icon: 'rotR', run: () => v.doc.rotatePage(idx, 90) },
       { label: 'Insérer une page après', icon: 'pageAdd', sub: this.sidebar.blankItems(idx + 1) },
@@ -964,6 +1071,7 @@ class App {
         return;
       }
       if (ctrl && k === 'f') { e.preventDefault(); if (this.active) this.search.open(); return; }
+      if (ctrl && k === 'p') { e.preventDefault(); if (this.active && !modalOpen()) printDialog(this); return; }
       if (typing) return;
       if (modalOpen()) { if (e.key === 'Escape') closeModal(); return; }
       if (ctrl && k === 'b') { e.preventDefault(); this.toggleSidebar(); return; }
@@ -974,7 +1082,7 @@ class App {
       if (ctrl && e.key === '0') { e.preventDefault(); v.animateZoom(96 / 72); return; }
       if (ctrl && e.key === '1') { e.preventDefault(); v.fitWidth(); return; }
       if (ctrl && e.key === '2') { e.preventDefault(); v.fitPage(); return; }
-      if (ctrl && k === 'c') { if (this.copySelection()) e.preventDefault(); return; }
+      if (ctrl && k === 'c') { if (this.copyTextSel() || this.copySelection()) e.preventDefault(); return; }
       if (ctrl && k === 'x') { if (this.copySelection(true)) e.preventDefault(); return; }
       if (ctrl && k === 'd') { e.preventDefault(); this.duplicateSelection(); return; }
       if (ctrl && k === 'a') {
@@ -993,11 +1101,15 @@ class App {
       if (e.key === 'Escape') {
         if (this.search.isOpen) { this.search.close(); return; }
         if (v.poly) { TOOLS.polygon.cancelAll(v); return; }
+        if (v.mpoly) { TOOLS.measure.cancelAll(v); return; }
+        if (this.state.tool === 'calibrate') { this.setTool('measure'); return; }
         if (this.state.tool === 'place') { this.setTool('select'); return; }
         if (v.selection.ids.size) { v.clearSelection(); return; }
+        if (v.textSel) { v.setTextSel(null); return; }
         return;
       }
       if (e.key === 'Enter' && v.poly) { TOOLS.polygon.finish(v, false); return; }
+      if (e.key === 'Enter' && v.mpoly) { TOOLS.measure.finish(v); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') { this.deleteSelection(); return; }
       if (e.key.startsWith('Arrow') && v.selection.ids.size) {
         e.preventDefault();
@@ -1026,6 +1138,7 @@ class App {
         }
       } else if (k === 'e') this.setTool('eraser');
       else if (shapeKeys[k]) this.setTool(shapeKeys[k]);
+      else if (k === 'm') this.setTool('measure');
       else if (k === 't') this.setTool('text');
       else if (k === 'w') this.setTool('replace');
       else if (k === 'n') this.setTool('note');
@@ -1086,5 +1199,5 @@ class App {
 
 const app = new App();
 window.__stalis = app;
-window.__stalisLib = { pdfjsLib, exportDocument };
+window.__stalisLib = { pdfjsLib, exportDocument, runOcr };
 app.init().catch((e) => { console.error(e); document.body.insertAdjacentHTML('beforeend', `<pre style="color:#f88;padding:20px">${esc(e.stack || e)}</pre>`); });

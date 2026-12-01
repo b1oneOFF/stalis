@@ -1,6 +1,7 @@
 // Composants d'interface : barre d'outils, barre contextuelle, popovers, menus, panneau latéral, recherche, dialogues.
 import { icon } from './icons.js';
 import { annotSvg, describe, FONTS, uid, measureFn, inkOutline, outlineToPath } from './annots.js';
+import { scaleText } from './measure.js';
 
 export const PALETTE = ['#111318', '#5b6170', '#ffffff', '#e5484d', '#f97316', '#f5b800', '#16a34a', '#0ea5a4', '#2563eb', '#6366f1', '#8b5cf6', '#db2777'];
 export const HL_PALETTE = ['#ffe14d', '#ffb340', '#7ee787', '#7cc4ff', '#ff8fc7', '#c4a7ff'];
@@ -157,6 +158,7 @@ export function renderToolbar(app) {
     <span class="sep"></span>
     ${b('eraser', 'eraser', 'Gomme', 'E')}
     <button class="tb split${shapeTools.includes(st.tool) ? ' active' : ''}" data-act="shapes" data-tool="${shapeIcon}" ${tip('Formes', 'R O L A G')}>${icon(shapeIcon)}<span class="caret">${icon('chevDown', 10)}</span></button>
+    <button class="tb split${st.tool === 'measure' || st.tool === 'calibrate' ? ' active' : ''}" data-act="measure" ${tip('Mesures à l’échelle', 'M')}>${icon(st.measureKind === 'area' ? 'area' : st.measureKind === 'path' ? 'path' : 'ruler')}<span class="caret">${icon('chevDown', 10)}</span></button>
     ${b('text', 'text', 'Texte', 'T')}${b('replace', 'replace', 'Remplacer du texte', 'W')}${b('note', 'note', 'Note', 'N')}
     <span class="sep"></span>
     <button class="tb${st.tool === 'place' && st.place?.group === 'stamp' ? ' active' : ''}" data-act="stamps" ${tip('Coches et tampons', 'K')}>${icon('stamp')}</button>
@@ -187,6 +189,13 @@ export function renderCtxbar(app) {
     h = textControls(app, app.editing.annot, 'edit');
   } else if (st.tool === 'select' && sel.length) {
     h = selectionControls(app, sel);
+  } else if (st.tool === 'select' && v?.textSelInfo()) {
+    const n = v.textSelInfo().text.length;
+    h = `<span class="lbl">${n} caractère${n > 1 ? 's' : ''}</span>${sep}
+      <button class="btn small ghost" data-act="textsel-copy">${icon('copy', 15)} Copier</button>
+      <button class="btn small ghost" data-act="textsel-highlight"><span class="mk hl"></span>Surligner</button>
+      <button class="btn small ghost" data-act="textsel-underline"><span class="mk ul"></span>Souligner</button>
+      <button class="btn small ghost" data-act="textsel-strike"><span class="mk st"></span>Barrer</button>`;
   } else if (st.tool === 'pen') {
     const p = app.currentPreset();
     const hl = p.kind === 'highlighter';
@@ -202,12 +211,23 @@ export function renderCtxbar(app) {
       ${fillable ? `${sep}<span class="lbl">Fond</span>${colorPick(s.fill, 'shape-fill', { none: true, label: 'Couleur du fond' })}${s.fill ? range('shape-fillop', Math.round(s.fillOpacity * 100), 5, 100, 5, '', '%') : ''}` : ''}
       ${st.tool === 'rect' ? toggle('shape-round', !!s.radius, 'rect', 'Coins arrondis') : ''}
       ${st.tool === 'polygon' ? `<span class="hint">Clique pour chaque sommet · double-clic ou Entrée pour finir</span>` : ''}`;
+  } else if (st.tool === 'measure' && v) {
+    const page = v.doc.pages[v.currentPage];
+    const k = st.measureKind || 'distance';
+    const ms = st.measure || {};
+    h = `<button class="btn small ghost" data-act="scale-open" ${tip('Changer l’échelle de la page')}>${icon('scale', 15)} ${scaleText(page?.scale)}</button>${sep}
+      <div class="seg mini"><button data-act="mkind-distance" class="${k === 'distance' ? 'on' : ''}">Distance</button><button data-act="mkind-path" class="${k === 'path' ? 'on' : ''}">Longueur</button><button data-act="mkind-area" class="${k === 'area' ? 'on' : ''}">Surface</button></div>${sep}
+      ${swatches(ms.color || '#e5484d', 'measure-color', { palette: SHORT, more: true })}
+      <span class="hint">${k === 'distance' ? 'Glisse d’un point à l’autre' : 'Clique chaque point · double-clic ou Entrée pour finir'} · Maj = angles droits</span>`;
+  } else if (st.tool === 'calibrate') {
+    h = `<span class="hint">${icon('ruler', 16)} Trace une ligne sur une cote connue du plan (Maj pour l’aligner), puis indique sa vraie longueur.</span>`;
   } else if (st.tool === 'text') {
     h = textControls(app, st.text, 'text');
   } else if (st.tool === 'replace') {
     h = `<span class="hint">${icon('replace', 16)} Clique sur une ligne de texte, ou encadre une zone : le texte est masqué et réécrit, prêt à modifier.</span>${sep}<span class="lbl">Couleur</span>${swatches(st.text.replaceColor || '#111318', 'replace-color', { palette: SHORT, more: true })}`;
   } else if (st.tool === 'eraser') {
-    h = `${range('eraser-size', app.settings.eraserSize || 12, 4, 40, 1, 'Taille')}<span class="hint">Efface les objets touchés · le bouton gomme du stylet marche aussi</span>`;
+    const obj = st.eraserMode === 'object';
+    h = `<div class="seg mini"><button data-act="eraser-partial" class="${obj ? '' : 'on'}">Partielle</button><button data-act="eraser-object" class="${obj ? 'on' : ''}">Objet entier</button></div>${sep}${range('eraser-size', app.settings.eraserSize || 12, 4, 40, 1, 'Taille')}<span class="hint">${obj ? 'Efface chaque objet touché' : 'Efface seulement la partie des traits touchée'} · bouton gomme du stylet aussi</span>`;
   } else if (st.tool === 'note') {
     h = `<span class="lbl">Couleur</span>${swatches(st.noteColor, 'note-color', { palette: ['#ffd54a', '#7ee787', '#7cc4ff', '#ff8fc7', '#c4a7ff', '#ffb340'], custom: false })}<span class="hint">Clique sur la page pour coller une note</span>`;
   } else if (st.tool === 'place') {
@@ -216,7 +236,9 @@ export function renderCtxbar(app) {
   } else if (st.tool === 'hand') {
     h = `<span class="hint">Glisse pour te déplacer · pince ou Ctrl + molette pour zoomer</span>`;
   } else if (st.tool === 'select') {
-    h = `<span class="hint">Clique un objet pour le modifier · glisse pour sélectionner plusieurs · Alt + glisser pour dupliquer</span>`;
+    const lasso = st.selectMode === 'lasso';
+    h = `${toggle('selmode-rect', !lasso, 'marquee', 'Sélection rectangulaire')}${toggle('selmode-lasso', lasso, 'lasso', 'Lasso : entoure les objets à main levée')}${sep}
+      <span class="hint">Clique un objet pour le modifier · glisse sur le texte pour le copier · Alt + glisser pour dupliquer</span>`;
   }
   const bar = $('#ctxbar');
   bar.innerHTML = h;
@@ -240,7 +262,7 @@ function selectionControls(app, sel) {
     const color = sel[0].color;
     const isHl = sel.every((a) => a.type === 'highlight' || a.highlighter);
     h += swatches(color, 'sel-color', { palette: isHl ? HL_PALETTE : SHORT, more: true });
-    const widthable = sel.filter((a) => ['ink', 'rect', 'ellipse', 'line', 'arrow', 'polygon', 'mark', 'sign'].includes(a.type));
+    const widthable = sel.filter((a) => ['ink', 'rect', 'ellipse', 'line', 'arrow', 'polygon', 'mark', 'sign', 'measure'].includes(a.type));
     if (widthable.length) h += sep + range('sel-width', widthable[0].width, 0.5, isHl ? 30 : 16, 0.5, 'Épaisseur');
     const fillable = sel.filter((a) => ['rect', 'ellipse', 'polygon'].includes(a.type));
     if (fillable.length) h += `${sep}<span class="lbl">Fond</span>${colorPick(fillable[0].fill, 'sel-fill', { none: true, label: 'Couleur du fond' })}`;

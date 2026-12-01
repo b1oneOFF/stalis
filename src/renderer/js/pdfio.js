@@ -1,7 +1,8 @@
 // Entrées/sorties PDF : pdf.js pour l'affichage, pdf-lib pour l'écriture des annotations PDF standard.
 import * as pdfjsLib from 'pdfjs-dist';
 import { PDFDocument, PDFName, PDFHexString, PDFArray, PDFDict, PDFNumber, StandardFonts, degrees, rgb } from 'pdf-lib';
-import { inkOutline, textLayout, textBaseline, arrowHead, signStrokes, FONTS, TEXT_PAD, bbox } from './annots.js';
+import { labelGeom, endTicks, measureValue } from './measure.js';
+import { inkOutline, textLayout, textBaseline, arrowHead, signStrokes, FONTS, TEXT_PAD, bbox, markupLines } from './annots.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = './dist/pdf.worker.min.mjs';
 export { pdfjsLib };
@@ -182,6 +183,27 @@ export async function exportDocument(doc, { flatten = false } = {}) {
         page.node.addAnnot(out.context.register(built.dict));
       }
     }
+    // texte OCR : couche de texte invisible (mode de rendu 3), cherchable et copiable dans tous les lecteurs
+    const ocr = doc.ocrItems?.get(`${p.src}:${p.index}`);
+    if (ocr && ocr.words.length) {
+      const font = await getFont('Helvetica');
+      page.node.normalize();
+      const fname = page.node.newFontDictionary('VgOcr', font.ref);
+      const Mo = viewToPdfMatrix(page.getCropBox(), ocr.rotation);
+      let s = `BT 3 Tr ${fname} 1 Tf\n`;
+      for (const w of ocr.words) {
+        const str = sanitize(font, w.str);
+        if (!str.trim()) continue;
+        const size = Math.max(1, w.h * 0.82);
+        const tw = font.widthOfTextAtSize(str, size) || 1;
+        const sx = w.w / tw; // étire le mot pour qu'il couvre sa boîte
+        const [px, py] = apply(Mo, w.x, w.y + w.h * 0.8);
+        // axes du texte : x de la vue, et « haut » = -y de la vue
+        const a1 = Mo[0] * size * sx, b1 = Mo[1] * size * sx, c1 = -Mo[2] * size, d1 = -Mo[3] * size;
+        s += `${n(a1)} ${n(b1)} ${n(c1)} ${n(d1)} ${n(px)} ${n(py)} Tm ${font.encodeText(str).toString()} Tj\n`;
+      }
+      flatOps.push(s + 'ET');
+    }
     if (flatOps.length) {
       page.node.normalize();
       const start = out.context.register(out.context.stream('q\n'));
@@ -223,8 +245,10 @@ async function buildAnnot(out, a, M, getFont, imgCache) {
       break;
     }
     case 'highlight': {
-      subtype = 'Highlight';
-      body += `${gstate(op, op, true)} ${rg(a.color)}\n` + a.rects.map(([x, y, w, h]) => `${n(x)} ${n(y)} ${n(w)} ${n(h)} re f`).join('\n') + '\n';
+      const lineMode = a.mode === 'underline' || a.mode === 'strike';
+      subtype = a.mode === 'underline' ? 'Underline' : a.mode === 'strike' ? 'StrikeOut' : 'Highlight';
+      if (lineMode) body += `${gstate(op, op)} ${rg(a.color)}\n` + markupLines(a).map(([x, y, w, t]) => `${n(x)} ${n(y)} ${n(w)} ${n(t)} re f`).join('\n') + '\n';
+      else body += `${gstate(op, op, true)} ${rg(a.color)}\n` + a.rects.map(([x, y, w, h]) => `${n(x)} ${n(y)} ${n(w)} ${n(h)} re f`).join('\n') + '\n';
       extra.QuadPoints = a.rects.flatMap(([x, y, w, h]) => [...pdfPt(x, y), ...pdfPt(x + w, y), ...pdfPt(x, y + h), ...pdfPt(x + w, y + h)]);
       break;
     }
@@ -256,6 +280,31 @@ async function buildAnnot(out, a, M, getFont, imgCache) {
       if (a.fill && a.closed) body += `q ${gstate(1, a.fillOpacity ?? 1)} ${rg(a.fill)} ${path} f Q\n`;
       body += `q ${gstate(op, op)} ${RG(a.color)} ${n(a.width)} w 1 j 1 J ${a.dash ? `[${n(a.width * 3)} ${n(a.width * 2)}] 0 d` : ''} ${path} S Q\n`;
       extra.Vertices = a.points.flatMap((q) => pdfPt(q[0], q[1]));
+      extra.BS = { W: a.width, S: 'S' };
+      break;
+    }
+    case 'measure': {
+      const P = a.points;
+      subtype = a.kind === 'area' ? 'Polygon' : a.kind === 'path' ? 'PolyLine' : 'Line';
+      const path = P.map((q, i) => `${n(q[0])} ${n(q[1])} ${i ? 'l' : 'm'}`).join(' ') + (a.kind === 'area' ? ' h' : '');
+      if (a.kind === 'area') body += `q ${gstate(1, 0.13)} ${rg(a.color)} ${path} f Q\n`;
+      body += `q ${gstate(op, op)} ${RG(a.color)} ${n(a.width)} w 1 j 1 J ${path} S ` + endTicks(a).map(([x0, y0, x1, y1]) => `${n(x0)} ${n(y0)} m ${n(x1)} ${n(y1)} l S`).join(' ') + ' Q\n';
+      if (a.kind !== 'distance') { const r = Math.max(1.6, a.width * 1.1); body += `q ${rg(a.color)} ` + P.map((q) => ellipseOps(q[0], q[1], r, r) + ' f').join(' ') + ' Q\n'; }
+      if (P.length >= 2) {
+        const L = labelGeom(a), fs = a.fontSize || 10;
+        const font = await getFont('Helvetica-Bold');
+        const safe = sanitize(font, L.text);
+        const tw = font.widthOfTextAtSize(safe, fs);
+        const c = Math.cos(L.angle), s = Math.sin(L.angle);
+        const cm = `${n(c)} ${n(s)} ${n(-s)} ${n(c)} ${n(L.cx)} ${n(L.cy)} cm`;
+        body += `q ${cm} ${gstate(1, 0.92)} 1 1 1 rg ${RG(a.color)} 0.8 w ${roundRect(-L.w / 2, -L.h / 2, L.w, L.h, L.h / 2)} B Q\n`;
+        body += `q ${cm} ${rg(a.color)} BT /F1 ${n(fs)} Tf 1 0 0 -1 ${n(-tw / 2)} ${n(fs * 0.36)} Tm ${font.encodeText(safe).toString()} Tj ET Q\n`;
+        res.Font = { F1: font.ref };
+      }
+      if (subtype === 'Line') extra.L = [...pdfPt(P[0][0], P[0][1]), ...pdfPt(P.at(-1)[0], P.at(-1)[1])];
+      else extra.Vertices = P.flatMap((q) => pdfPt(q[0], q[1]));
+      const mv = measureValue(a);
+      extra.Contents = PDFHexString.fromText(mv.main + (mv.sub ? ` (${mv.sub})` : ''));
       extra.BS = { W: a.width, S: 'S' };
       break;
     }

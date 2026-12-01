@@ -2,6 +2,7 @@
 import { pdfjsLib } from './pdfio.js';
 import { annotSvg, isHighlightLayer, bbox } from './annots.js';
 import { TOOLS, annotAt } from './tools.js';
+import { selRects, selText, isEmpty } from './textsel.js';
 
 const GAP = 28;
 const MIN_S = 0.08, MAX_S = 10;
@@ -37,7 +38,7 @@ export class Viewer {
     this.ro = new ResizeObserver(() => this.onResize());
     this.ro.observe(this.el);
     this.unsub = doc.on((kind) => {
-      if (kind === 'pages') this.layout();
+      if (kind === 'pages') { this.textSel = null; this.layout(); }
       if (kind === 'change' || kind === 'pages') { this.renderAllAnnots(); this.renderSelection(); }
     });
     this.bindInput();
@@ -73,6 +74,7 @@ export class Viewer {
     });
     for (const [id, pv] of this.pvs) if (!seen.has(id)) { pv.task?.cancel?.(); pv.el.remove(); this.pvs.delete(id); }
     this.layoutInfo = { maxW, totalH: Math.max(1, y - GAP) };
+    if (this.textSel && !this.doc.pageById(this.textSel.pageId)) this.textSel = null;
     this.applyCamera();
   }
   createPageView(p) {
@@ -120,6 +122,7 @@ export class Viewer {
     else this.ty = Math.min(Math.max(top, 32), Math.max(vh - chh - Math.max(bottom, 32), this.ty));
   }
   applyCamera() {
+    if (!this.el.clientWidth) return; // onglet caché : on garde les pages déjà rendues
     this.clampCamera();
     this.stage.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.s})`;
     this.el.style.setProperty('--s', this.s);
@@ -236,6 +239,7 @@ export class Viewer {
         this.renderDetail(pv, p);
         this.renderAnnots(pv, p);
         this.renderForms(pv, p);
+        this.doc.textItemsSync(p); // prépare la sélection de texte
       } else if (pv.y + p.h < top - far || pv.y > bot + far) {
         if (pv.q) { pv.task?.cancel?.(); pv.base.width = pv.base.height = 0; pv.q = 0; }
         pv.detail.style.display = 'none'; pv.detailKey = '';
@@ -355,8 +359,36 @@ export class Viewer {
     pv.an.innerHTML = an;
   }
 
+  // ---------- sélection de texte du PDF
+  setTextSel(sel) {
+    this.textSel = sel;
+    for (const pv of this.pvs.values()) pv.ov.querySelector('.textsel')?.remove();
+    if (sel) {
+      const page = this.doc.pageById(sel.pageId);
+      const pv = this.pvs.get(sel.pageId);
+      const items = page && this.doc.textItemsSync(page);
+      if (pv && items) {
+        const g = document.createElementNS(svgNS, 'g');
+        g.setAttribute('class', 'textsel');
+        g.innerHTML = selRects(items, sel).map(([x, y, w, h]) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1"/>`).join('');
+        pv.ov.insertBefore(g, pv.ov.firstChild);
+      }
+    }
+    clearTimeout(this._tsT);
+    this._tsT = setTimeout(() => this.app.onSelection?.(this), 30);
+  }
+  textSelInfo() {
+    const sel = this.textSel;
+    if (!sel || isEmpty(sel)) return null;
+    const page = this.doc.pageById(sel.pageId);
+    const items = page && this.doc.textItemsSync(page);
+    if (!items) return null;
+    return { page, rects: selRects(items, sel), text: selText(items, sel) };
+  }
+
   // ---------- sélection
   select(pageId, ids, add = false) {
+    if (ids.length && this.textSel) this.setTextSel(null);
     if (!add || this.selection.pageId !== pageId) this.selection = { pageId, ids: new Set() };
     ids.forEach((id) => this.selection.ids.add(id));
     if (!this.selection.ids.size) this.selection.pageId = null;

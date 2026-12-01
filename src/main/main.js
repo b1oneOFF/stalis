@@ -1,5 +1,5 @@
 // Stalis — processus principal Electron
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeTheme, Menu, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -7,6 +7,21 @@ const fsp = fs.promises;
 const isDev = !app.isPackaged;
 let win = null;
 const pendingOpen = [];
+
+// protocole interne stalis:// : l'interface et ses données (pdf.js, OCR) se chargent comme depuis un site, fetch compris
+protocol.registerSchemesAsPrivileged([{ scheme: 'stalis', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
+const RENDERER = path.join(__dirname, '../renderer');
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml', '.gz': 'application/gzip' };
+function serveRenderer() {
+  protocol.handle('stalis', async (req) => {
+    const p = path.normalize(path.join(RENDERER, decodeURIComponent(new URL(req.url).pathname)));
+    if (!p.startsWith(RENDERER)) return new Response('', { status: 403 });
+    try {
+      const data = await fsp.readFile(p);
+      return new Response(data, { headers: { 'content-type': MIME[path.extname(p).toLowerCase()] || 'application/octet-stream' } });
+    } catch { return new Response('', { status: 404 }); }
+  });
+}
 
 app.setAppUserModelId('com.stalis.pdf');
 // auto-test (développement) : profil isolé, voir dev/smoke.js
@@ -81,7 +96,7 @@ function createWindow() {
   });
   if (s.maximized) win.maximize();
   Menu.setApplicationMenu(null);
-  win.loadFile(path.join(__dirname, '../renderer/index.html'));
+  win.loadURL('stalis://app/index.html');
   win.once('ready-to-show', () => { if (!SMOKE) win.show(); });
   if (SMOKE) {
     const logs = [];
@@ -111,7 +126,7 @@ function createWindow() {
   win.on('move', debounce(saveBounds, 500));
 
   // Le renderer décide si on peut fermer (documents non enregistrés)
-  let allowClose = false;
+  allowClose = false;
   win.on('close', (e) => {
     if (allowClose) return;
     if (win.webContents.isCrashed() || win.webContents.isLoading()) return;
@@ -132,6 +147,35 @@ function createWindow() {
     });
   }
 }
+
+let allowClose = false;
+
+// ---------- mises à jour automatiques (releases GitHub publiques de b1oneOFF/stalis)
+let updater = null;
+function sendUpdate(state, extra = {}) { if (win && !win.isDestroyed()) win.webContents.send('update-status', { state, ...extra }); }
+function setupUpdater() {
+  if (!app.isPackaged || SMOKE) return;
+  try {
+    ({ autoUpdater: updater } = require('electron-updater'));
+  } catch (e) { console.warn('electron-updater indisponible', e); return; }
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true;
+  updater.on('update-available', (i) => sendUpdate('downloading', { version: i.version }));
+  updater.on('download-progress', (p) => sendUpdate('progress', { percent: Math.round(p.percent) }));
+  updater.on('update-downloaded', (i) => sendUpdate('ready', { version: i.version }));
+  updater.on('update-not-available', () => sendUpdate('none', { version: app.getVersion() }));
+  updater.on('error', (e) => sendUpdate('error', { message: String(e?.message || e).split('\n')[0] }));
+  const check = () => updater.checkForUpdates().catch(() => {});
+  setTimeout(check, 8000);
+  setInterval(check, 6 * 3600 * 1000);
+}
+ipcMain.handle('app-version', () => app.getVersion());
+ipcMain.handle('update-check', async () => {
+  if (!updater) return { state: 'dev', version: app.getVersion() };
+  try { const r = await updater.checkForUpdates(); return { state: r?.isUpdateAvailable ? 'downloading' : 'none', version: r?.updateInfo?.version || app.getVersion() }; } catch (e) { return { state: 'error', message: String(e?.message || e).split('\n')[0] }; }
+});
+// appelé par l'interface une fois les documents enregistrés ou abandonnés
+ipcMain.handle('update-install', () => { allowClose = true; updater?.quitAndInstall(false, true); });
 
 function debounce(fn, ms) {
   let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
@@ -232,5 +276,5 @@ ipcMain.handle('recovery-list', async () => {
 });
 ipcMain.handle('recovery-blob', async (_e, id, name) => fsp.readFile(path.join(recDir(), id, name)));
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => { serveRenderer(); createWindow(); setupUpdater(); });
 app.on('window-all-closed', () => app.quit());

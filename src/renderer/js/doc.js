@@ -20,6 +20,8 @@ export class Doc {
     this.recoveryVersion = 0;
     this.listeners = new Set();
     this.textCache = new Map();
+    this.textResolved = new Map();
+    this.ocrItems = new Map(); // `${src}:${index}` -> mots OCR en coordonnées page non pivotée
     this._mut = null;
   }
   on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -42,7 +44,19 @@ export class Doc {
     const info = this.sources.get(srcId).pageInfo[index];
     const rot = ((rotation ?? info.rotate) % 360 + 360) % 360;
     const swap = rot % 180 !== 0;
-    return { id: uid('p'), src: srcId, index, rotation: rot, w: swap ? info.h : info.w, h: swap ? info.w : info.h, annots };
+    // l'échelle de la page est retrouvée dans ses mesures enregistrées
+    const m = annots.find((a) => a.type === 'measure' && a.scale);
+    return { id: uid('p'), src: srcId, index, rotation: rot, w: swap ? info.h : info.w, h: swap ? info.w : info.h, annots, scale: m ? m.scale : null };
+  }
+  // change l'échelle de pages et met à jour leurs mesures
+  setScale(pageIds, scale) {
+    this.change('Échelle', () => {
+      this.pages = this.pages.map((p) => {
+        if (!pageIds.includes(p.id)) return p;
+        return { ...p, scale, annots: p.annots.map((a) => (a.type === 'measure' ? { ...a, scale } : a)) };
+      });
+    });
+    this.emit('change');
   }
   static async open(bytes, name, path) {
     const d = new Doc();
@@ -54,10 +68,31 @@ export class Doc {
   async pdfPage(page) {
     return this.sources.get(page.src).pdfjs.getPage(page.index + 1);
   }
+  textKey(page) { return `${page.src}:${page.index}:${page.rotation}`; }
   async textItems(page) {
-    const key = `${page.src}:${page.index}:${page.rotation}`;
-    if (!this.textCache.has(key)) this.textCache.set(key, pageTextItems(await this.pdfPage(page), page.rotation));
+    const key = this.textKey(page);
+    if (!this.textCache.has(key)) {
+      const p = (async () => {
+        const items = await pageTextItems(await this.pdfPage(page), page.rotation);
+        // texte reconnu par OCR (pages scannées) : ajouté après le texte natif
+        const ocr = this.ocrItems?.get(`${page.src}:${page.index}`);
+        if (ocr) items.push(...ocrToView(ocr, page));
+        this.textResolved.set(key, items);
+        return items;
+      })();
+      this.textCache.set(key, p);
+    }
     return this.textCache.get(key);
+  }
+  // version synchrone (null tant que le texte n'est pas encore extrait)
+  textItemsSync(page) {
+    const key = this.textKey(page);
+    if (!this.textResolved.has(key)) { this.textItems(page); return null; }
+    return this.textResolved.get(key);
+  }
+  invalidateText(page) {
+    for (const k of [...this.textCache.keys()]) if (k.startsWith(`${page.src}:${page.index}:`)) { this.textCache.delete(k); this.textResolved.delete(k); }
+    this._sIndex = null;
   }
 
   // ---------- historique (annotations immuables, pages copiées superficiellement)
@@ -212,6 +247,17 @@ export class Doc {
   }
 }
 
+// mots OCR (stockés dans le repère de la page à sa rotation d'origine) -> éléments de texte en coordonnées vue
+function ocrToView(ocr, page) {
+  const delta = (((page.rotation - ocr.rotation) % 360) + 360) % 360;
+  return ocr.words.map((w) => {
+    const p1 = rotPt(w.x, w.y, delta, ocr.w, ocr.h), p2 = rotPt(w.x + w.w, w.y + w.h, delta, ocr.w, ocr.h);
+    const x = Math.min(p1[0], p2[0]), y = Math.min(p1[1], p2[1]);
+    const horiz = delta % 180 === 0;
+    return { str: w.str, x, y, w: Math.abs(p2[0] - p1[0]), h: Math.abs(p2[1] - p1[1]), horiz, dir: delta === 180 || delta === 270 ? -1 : 1, size: w.h * 0.85, eol: w.eol, ocr: true };
+  });
+}
+
 // rotation des annotations avec la page (coordonnées vue)
 function rotPt(x, y, delta, W, H) {
   const d = ((delta % 360) + 360) % 360;
@@ -228,7 +274,7 @@ function rotateAnnot(a, delta, W, H) {
   };
   switch (a.type) {
     case 'ink': b.points = a.points.map((p) => [...rotPt(p[0], p[1], delta, W, H), p[2]]); break;
-    case 'polygon': b.points = a.points.map((p) => rotPt(p[0], p[1], delta, W, H)); break;
+    case 'polygon': case 'measure': b.points = a.points.map((p) => rotPt(p[0], p[1], delta, W, H)); break;
     case 'highlight': b.rects = a.rects.map(([x, y, w, h]) => { const r = box(x, y, w, h); return [r.x, r.y, r.w, r.h]; }); break;
     case 'line': case 'arrow': [b.x1, b.y1] = rotPt(a.x1, a.y1, delta, W, H); [b.x2, b.y2] = rotPt(a.x2, a.y2, delta, W, H); break;
     case 'note': { const [x, y] = rotPt(a.x + 11, a.y + 11, delta, W, H); b.x = x - 11; b.y = y - 11; break; }

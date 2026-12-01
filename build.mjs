@@ -18,4 +18,15 @@ fs.copyFileSync(`${pdfjs}/web/pdf_viewer.css`, `${out}/pdf_viewer.css`);
 for (const dir of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
   if (fs.existsSync(`${pdfjs}/${dir}`)) fs.cpSync(`${pdfjs}/${dir}`, `${out}/${dir}`, { recursive: true });
 }
+
+// OCR (Tesseract) : worker, moteurs WebAssembly LSTM et langues
+fs.mkdirSync(`${out}/ocr/core`, { recursive: true });
+fs.mkdirSync(`${out}/ocr/lang`, { recursive: true });
+fs.copyFileSync('node_modules/tesseract.js/dist/worker.min.js', `${out}/ocr/worker.min.js`);
+for (const f of ['tesseract-core-lstm.wasm.js', 'tesseract-core-simd-lstm.wasm.js', 'tesseract-core-relaxedsimd-lstm.wasm.js']) {
+  fs.copyFileSync(`node_modules/tesseract.js-core/${f}`, `${out}/ocr/core/${f}`);
+}
+for (const l of ['fra', 'eng']) {
+  fs.copyFileSync(`node_modules/@tesseract.js-data/${l}/4.0.0_best_int/${l}.traineddata.gz`, `${out}/ocr/lang/${l}.traineddata.gz`);
+}
 console.log('build ok');

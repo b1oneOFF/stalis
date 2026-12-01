@@ -58,7 +58,16 @@ const P = {
   finger: '<path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V11"/><path d="M12 10.5V9a1.5 1.5 0 0 1 3 0v2"/><path d="M15 10.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1a6 6 0 0 1-4.6-2.2L4.6 16.4a1.5 1.5 0 0 1 2.3-1.9L9 16.5"/>',
   external: '<path d="M14 4.5h5.5V10"/><path d="M19.5 4.5L11 13"/><path d="M17.5 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8.5a2 2 0 0 1 2-2h4"/>',
   restore: '<path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M12 8v4.5l3 2"/>',
-  planet: '<circle cx="12" cy="12" r="5.5"/><path d="M3.8 15.8c-1.3 2 .1 3.1 3.4 2.4 3.3-.7 7.7-2.9 10.4-5.6 2.7-2.6 3-4.7.6-4.8"/>',
+  marquee: '<rect x="4" y="5" width="16" height="14" rx="1.5" stroke-dasharray="3 2.4"/>',
+  lasso: '<path d="M7 17.5C3.5 15.5 3.5 9 7.5 6.5S18 4.5 19.5 8.5 16 15.5 11.5 15.5c-2 0-3.5.8-4 2.2"/><path d="M7.5 17.5c-.5 1.5.5 3 2 3"/>',
+  printer: '<path d="M7 9V3.5h10V9"/><rect x="3.5" y="9" width="17" height="8" rx="2"/><rect x="7" y="14" width="10" height="6.5" rx="1"/><circle cx="17" cy="12" r=".6" fill="currentColor"/>',
+  ruler: '<path d="M3.5 15.5l12-12 5 5-12 12z"/><path d="M7 12l2 2M9.5 9.5l1.5 1.5M12 7l2 2M14.5 4.5l1.5 1.5"/>',
+  area: '<path d="M4.5 18.5l2.5-12 10.5-2 2 11-8 4z" fill="currentColor" fill-opacity=".18"/><circle cx="4.5" cy="18.5" r="1.3" fill="currentColor"/><circle cx="7" cy="6.5" r="1.3" fill="currentColor"/><circle cx="17.5" cy="4.5" r="1.3" fill="currentColor"/><circle cx="19.5" cy="15.5" r="1.3" fill="currentColor"/>',
+  path: '<path d="M4 19l5-8 5 4 6-10"/><circle cx="4" cy="19" r="1.3" fill="currentColor"/><circle cx="9" cy="11" r="1.3" fill="currentColor"/><circle cx="14" cy="15" r="1.3" fill="currentColor"/><circle cx="20" cy="5" r="1.3" fill="currentColor"/>',
+  scale: '<path d="M3.5 17.5h17"/><path d="M3.5 14.5v6M20.5 14.5v6M12 15.5v4M7.7 16.5v2M16.3 16.5v2"/><path d="M8 4.5h8M8 4.5l2 2M8 4.5l2-2M16 4.5l-2 2M16 4.5l-2-2"/>',
+  ocr: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M8 9h8M8 12h8M8 15h5"/>',
+  update: '<path d="M12 4v11"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M4.5 16.5v2a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5v-2"/>',
+  planet:'<circle cx="12" cy="12" r="5.5"/><path d="M3.8 15.8c-1.3 2 .1 3.1 3.4 2.4 3.3-.7 7.7-2.9 10.4-5.6 2.7-2.6 3-4.7.6-4.8"/>',
 };
 export function icon(name, size = 18) {
   return `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${P[name] || ''}</svg>`;

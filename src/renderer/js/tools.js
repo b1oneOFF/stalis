@@ -2,6 +2,8 @@
 import { uid, annotSvg, inkOutline, outlineToPath, hitTest, translated, resized, bbox, intersectsRect, isHighlightLayer } from './annots.js';
 import { recognize } from './recognize.js';
 import { subRect } from './pdfio.js';
+import { posAt, wordAt, lineAt, isEmpty } from './textsel.js';
+import { DEFAULT_SCALE, polyLength } from './measure.js';
 
 const HOLD_MS = 520;
 const live = (v, pv) => v.overlay(pv);
@@ -154,7 +156,30 @@ async function snapHighlight(v, page, pts, a) {
   return { id: a.id, type: 'highlight', color: a.color, opacity: Math.min(0.55, a.opacity), rects: merged };
 }
 
-// ---------- gomme (efface des objets entiers)
+// découpe un trait autour du point (x, y) : renvoie les morceaux restants
+export function splitInk(a, x, y, r) {
+  const step = Math.max(0.4, a.width * 0.35);
+  const dense = [];
+  const P = a.points;
+  for (let i = 0; i < P.length; i++) {
+    if (i) {
+      const [x0, y0, p0] = P[i - 1], [x1, y1, p1] = P[i];
+      const n = Math.floor(Math.hypot(x1 - x0, y1 - y0) / step);
+      for (let k = 1; k < n; k++) { const t = k / n; dense.push([x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, (p0 ?? 0.5) + ((p1 ?? 0.5) - (p0 ?? 0.5)) * t]); }
+    }
+    dense.push(P[i]);
+  }
+  const lim = r + a.width / 2;
+  const runs = [];
+  let cur = [];
+  for (const p of dense) {
+    if (Math.hypot(p[0] - x, p[1] - y) <= lim) { if (cur.length) runs.push(cur); cur = []; } else cur.push(p);
+  }
+  if (cur.length) runs.push(cur);
+  return runs.filter((run) => run.length >= 2 || (run.length === 1 && P.length === 1)).map((run, k) => ({ ...a, id: k ? uid() : a.id, points: run }));
+}
+
+// ---------- gomme (partielle ou par objet)
 const eraser = {
   radius: (v) => (v.app.settings.eraserSize || 12) / v.s,
   down(v, ctx) {
@@ -167,12 +192,19 @@ const eraser = {
   eraseAt(v, ctx, x, y) {
     const page = pageOf(v, ctx);
     const r = this.radius(v);
-    const hits = page.annots.filter((a) => hitTest(a, x, y, r)).map((a) => a.id);
-    if (hits.length) {
-      v.doc.removeAnnots(page, hits);
-      ctx.erased += hits.length;
-      v.renderAnnots(ctx.pv, page, true);
+    const partial = v.app.state.eraserMode !== 'object';
+    const hits = page.annots.filter((a) => hitTest(a, x, y, r));
+    if (!hits.length) return;
+    const arr = v.doc.annotsOf(page);
+    for (const a of hits) {
+      const i = arr.findIndex((q) => q.id === a.id);
+      if (i < 0) continue;
+      // gomme partielle : on coupe le trait, le reste devient des traits séparés
+      if (partial && a.type === 'ink') arr.splice(i, 1, ...splitInk(a, x, y, r));
+      else arr.splice(i, 1);
     }
+    ctx.erased += hits.length;
+    v.renderAnnots(ctx.pv, page, true);
   },
   move(v, ctx, m) {
     const [lx, ly] = ctx.last;
@@ -409,7 +441,25 @@ const select = {
       return;
     }
     if (!ctx.shift) v.clearSelection();
-    ctx.mode = 'marquee';
+    // sur du texte du PDF : sélection de texte
+    const items = v.doc.textItemsSync(page);
+    const p = items && v.app.state.selectMode !== 'lasso' && posAt(items, ctx.x, ctx.y, true);
+    if (p) {
+      const now = performance.now();
+      // double / triple clic
+      const multi = v._lastTextClick && now - v._lastTextClick.t < 420 && Math.hypot(ctx.x - v._lastTextClick.x, ctx.y - v._lastTextClick.y) < 6 / v.s;
+      const n = multi ? v._lastTextClick.n + 1 : 1;
+      v._lastTextClick = { t: now, x: ctx.x, y: ctx.y, n };
+      ctx.mode = 'text'; ctx.items = items;
+      const r = n === 2 ? wordAt(items, ctx.x, ctx.y) : n >= 3 ? lineAt(items, ctx.x, ctx.y) : null;
+      if (r) { ctx.fixed = true; v.setTextSel({ pageId: page.id, ...r }); return; }
+      if (ctx.shift && v.textSel?.pageId === page.id) v.setTextSel({ ...v.textSel, b: p });
+      else v.setTextSel({ pageId: page.id, a: p, b: p });
+      return;
+    }
+    v.setTextSel(null);
+    ctx.mode = v.app.state.selectMode === 'lasso' ? 'lasso' : 'marquee';
+    ctx.path = [[ctx.x, ctx.y]];
   },
   move(v, ctx, m) {
     const page = pageOf(v, ctx);
@@ -461,6 +511,15 @@ const select = {
         }
       }
       v.renderAnnots(ctx.pv, page, true); v.renderSelection();
+    } else if (ctx.mode === 'text') {
+      if (ctx.fixed) return;
+      const p = posAt(ctx.items, m.x, m.y, false);
+      if (p) v.setTextSel({ ...v.textSel, b: p });
+    } else if (ctx.mode === 'lasso') {
+      const l = ctx.path[ctx.path.length - 1];
+      if (Math.hypot(m.x - l[0], m.y - l[1]) * v.s < 2) return;
+      ctx.path.push([m.x, m.y]);
+      live(v, ctx.pv).innerHTML = `<path d="M${ctx.path.map((q) => q.join(',')).join('L')}Z" class="marquee lasso" stroke-width="${1.2 / v.s}"/>`;
     } else if (ctx.mode === 'marquee') {
       ctx.rect = { x: Math.min(ctx.sx, m.x), y: Math.min(ctx.sy, m.y), w: Math.abs(dx), h: Math.abs(dy) };
       live(v, ctx.pv).innerHTML = `<rect x="${ctx.rect.x}" y="${ctx.rect.y}" width="${ctx.rect.w}" height="${ctx.rect.h}" class="marquee" stroke-width="${1 / v.s}"/>`;
@@ -471,7 +530,15 @@ const select = {
     if (ctx.mode === 'move' && ctx.started) v.doc.end();
     else if (ctx.mode === 'resize') v.doc.end();
     else if (ctx.mode === 'move' && ctx.hit?.type === 'note') v.app.openNote(v, page.id, ctx.hit.id);
-    else if (ctx.mode === 'marquee') {
+    else if (ctx.mode === 'text') {
+      if (isEmpty(v.textSel)) v.setTextSel(null);
+    } else if (ctx.mode === 'lasso') {
+      v.clearOverlays();
+      if (ctx.path.length > 3) {
+        const ids = page.annots.filter((a) => lassoHit(a, ctx.path)).map((a) => a.id);
+        v.select(page.id, ids, ctx.shift);
+      }
+    } else if (ctx.mode === 'marquee') {
       v.clearOverlays();
       if (ctx.rect && ctx.rect.w * v.s > 3) {
         const ids = page.annots.filter((a) => intersectsRect(a, ctx.rect)).map((a) => a.id);
@@ -494,14 +561,113 @@ const select = {
     let cur = '';
     if (h) cur = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', p1: 'grab', p2: 'grab' }[h];
     else if (annotAt(v, pageOf(v, ctx), ctx.x, ctx.y)) cur = 'move';
+    else {
+      const items = v.doc.textItemsSync(pageOf(v, ctx));
+      if (items && posAt(items, ctx.x, ctx.y, true)) cur = 'text';
+    }
     v.el.style.cursor = cur;
   },
   leave(v) { v.el.style.cursor = ''; },
 };
 
+// lasso : l'objet est pris si son centre ou la majorité de ses points est dans le tracé
+function inPoly(poly, x, y) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    if ((poly[i][1] > y) !== (poly[j][1] > y) && x < ((poly[j][0] - poly[i][0]) * (y - poly[i][1])) / (poly[j][1] - poly[i][1]) + poly[i][0]) inside = !inside;
+  }
+  return inside;
+}
+function lassoHit(a, poly) {
+  const b = bbox(a);
+  if (inPoly(poly, b.x + b.w / 2, b.y + b.h / 2)) return true;
+  const pts = a.points || [[b.x, b.y], [b.x + b.w, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]];
+  const step = Math.max(1, Math.floor(pts.length / 24));
+  let n = 0, k = 0;
+  for (let i = 0; i < pts.length; i += step) { n++; if (inPoly(poly, pts[i][0], pts[i][1])) k++; }
+  return k / n > 0.5;
+}
+
 const hand = {};
 
+// ---------- mesures à l'échelle
+const snap45 = (x0, y0, x1, y1) => {
+  const ang = Math.round(Math.atan2(y1 - y0, x1 - x0) / (Math.PI / 4)) * (Math.PI / 4);
+  const L = Math.hypot(x1 - x0, y1 - y0);
+  return [x0 + Math.cos(ang) * L, y0 + Math.sin(ang) * L];
+};
+const measure = {
+  kind: (v) => v.app.state.measureKind || 'distance',
+  make(v, page, points, kind) {
+    const st = v.app.state.measure || {};
+    return { id: uid(), type: 'measure', kind, points, color: st.color || '#e5484d', width: st.width || 1.5, opacity: 1, fontSize: st.fontSize || 10, scale: page.scale || DEFAULT_SCALE };
+  },
+  down(v, ctx) {
+    const kind = this.kind(v), page = pageOf(v, ctx);
+    if (kind === 'distance') { ctx.x0 = ctx.x; ctx.y0 = ctx.y; ctx.page = page; return; }
+    const M = v.mpoly;
+    if (!M || M.pageId !== page.id || M.kind !== kind) v.mpoly = { pageId: page.id, pv: ctx.pv, points: [[ctx.x, ctx.y]], kind };
+    else {
+      const f0 = M.points[0];
+      if (kind === 'area' && M.points.length >= 3 && Math.hypot(ctx.x - f0[0], ctx.y - f0[1]) < 9 / v.s) { this.finish(v); return; }
+      let [x, y] = [ctx.x, ctx.y];
+      if (ctx.shift) [x, y] = snap45(...M.points.at(-1), x, y);
+      M.points.push([x, y]);
+    }
+    this.preview(v, ctx.x, ctx.y, ctx.shift);
+  },
+  move(v, ctx, m) {
+    if (this.kind(v) !== 'distance') return;
+    let [x1, y1] = [m.x, m.y];
+    if (m.shift) [x1, y1] = snap45(ctx.x0, ctx.y0, x1, y1);
+    ctx.a = this.make(v, ctx.page, [[ctx.x0, ctx.y0], [x1, y1]], 'distance');
+    live(v, ctx.pv).innerHTML = annotSvg(ctx.a);
+  },
+  up(v, ctx) {
+    if (this.kind(v) !== 'distance') return;
+    v.clearOverlays();
+    if (!ctx.a || polyLength(ctx.a.points) * v.s < 4) return;
+    v.doc.addAnnot(ctx.page, ctx.a, 'Mesure');
+  },
+  hover(v, ctx) { if (v.mpoly && ctx && ctx.pv.id === v.mpoly.pageId) this.preview(v, ctx.x, ctx.y, ctx.shift); },
+  preview(v, x, y, shift) {
+    const M = v.mpoly;
+    const page = v.doc.pageById(M.pageId);
+    if (shift) [x, y] = snap45(...M.points.at(-1), x, y);
+    const a = this.make(v, page, M.points.concat([[x, y]]), M.kind);
+    const k = 1 / v.s;
+    live(v, M.pv).innerHTML = annotSvg(a) + (M.kind === 'area' ? `<circle cx="${M.points[0][0]}" cy="${M.points[0][1]}" r="${5 * k}" class="poly-start" stroke-width="${1.5 * k}"/>` : '');
+  },
+  dblclick(v) { if (v.mpoly) { v.mpoly.points.pop(); this.finish(v); } },
+  finish(v) {
+    const M = v.mpoly;
+    v.mpoly = null;
+    v.clearOverlays();
+    if (!M) return;
+    const pts = M.points.filter((p, i) => !i || Math.hypot(p[0] - M.points[i - 1][0], p[1] - M.points[i - 1][1]) > 0.5);
+    if (pts.length < (M.kind === 'area' ? 3 : 2)) return;
+    const page = v.doc.pageById(M.pageId);
+    v.doc.addAnnot(page, this.make(v, page, pts, M.kind), M.kind === 'area' ? 'Surface' : 'Longueur');
+  },
+  cancelAll(v) { v.mpoly = null; v.clearOverlays(); },
+};
+// étalonnage : on trace une cote connue, puis on saisit sa vraie longueur
+const calibrate = {
+  down(v, ctx) { ctx.x0 = ctx.x; ctx.y0 = ctx.y; },
+  move(v, ctx, m) {
+    let [x1, y1] = [m.x, m.y];
+    if (m.shift) [x1, y1] = snap45(ctx.x0, ctx.y0, x1, y1);
+    ctx.end = [x1, y1];
+    const k = 1 / v.s;
+    live(v, ctx.pv).innerHTML = `<line x1="${ctx.x0}" y1="${ctx.y0}" x2="${x1}" y2="${y1}" stroke="#e0a400" stroke-width="${2 * k}" stroke-dasharray="${6 * k} ${4 * k}"/><circle cx="${ctx.x0}" cy="${ctx.y0}" r="${4 * k}" fill="#e0a400"/><circle cx="${x1}" cy="${y1}" r="${4 * k}" fill="#e0a400"/>`;
+  },
+  up(v, ctx) {
+    if (!ctx.end || Math.hypot(ctx.end[0] - ctx.x0, ctx.end[1] - ctx.y0) * v.s < 8) { v.clearOverlays(); v.app.toast('Trace une ligne sur une dimension connue du plan.'); return; }
+    v.app.askCalibration(v, pageOf(v, ctx), Math.hypot(ctx.end[0] - ctx.x0, ctx.end[1] - ctx.y0));
+  },
+};
+
 export const TOOLS = {
-  select, hand, pen, eraser, polygon, text, note, replace, place,
+  select, hand, pen, eraser, polygon, text, note, replace, place, measure, calibrate,
   rect: dragShape('rect'), ellipse: dragShape('ellipse'), line: dragShape('line'), arrow: dragShape('arrow'),
 };

@@ -108,6 +108,12 @@ body[data-tool="place"] .viewer { cursor: copy; }
 .page .eraser-cursor { fill: rgba(255, 255, 255, 0.4); stroke: #555; }
 .page .poly-start { fill: #fff; stroke: var(--accent-2); }
 .page .ghost { opacity: 0.55; }
+.page .textsel rect { fill: rgba(56, 120, 255, 0.28); }
+.page .marquee.lasso { fill: rgba(109, 125, 255, 0.08); }
+.mk { width: 14px; height: 10px; border-radius: 2px; display: inline-block; }
+.mk.hl { background: #ffe14d; }
+.mk.ul { border-bottom: 2px solid #2563eb; border-radius: 0; height: 9px; }
+.mk.st { background: linear-gradient(transparent 44%, #e5484d 44%, #e5484d 62%, transparent 62%); }
 .page .search .hit { fill: rgba(255, 200, 0, 0.35); }
 .page .search .hit.active { fill: rgba(255, 140, 0, 0.55); stroke: #ff8c00; stroke-width: 1; }
 .page .annotationLayer { z-index: 2; }
@@ -432,3 +438,27 @@ body:not(.has-doc) #home { display: block; }
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb { background: var(--panel-3); border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- formulaires des modales (impression, échelle…) */
+.form { display: flex; flex-direction: column; gap: 12px; min-width: 420px; }
+.frow { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 12px; }
+.frow > span { color: var(--muted); }
+.frow .seg button { height: 30px; padding: 0 10px; }
+.inp { height: 32px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 0 10px; outline: none; min-width: 0; user-select: text; }
+.inp:focus { border-color: var(--accent); }
+.form .err { color: var(--danger); margin: 0; font-size: 12px; }
+.factions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+
+[hidden] { display: none !important; }
+.seg.mini { padding: 2px; }
+.seg.mini button { height: 26px; padding: 0 10px; font-size: 12px; }
+
+.ratios { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip { height: 28px; padding: 0 10px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line-2); font-variant-numeric: tabular-nums; }
+.chip:hover { border-color: var(--accent); }
+.chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.chip-custom { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+.chip-custom .inp { width: 70px; height: 28px; }
+.hstack { display: flex; gap: 8px; align-items: center; }
+.scale-modal .form { min-width: 480px; }
+#busy .link { color: var(--accent); margin-left: 6px; }
