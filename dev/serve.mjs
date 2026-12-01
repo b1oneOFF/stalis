@@ -20,4 +20,4 @@ http.createServer((req, res) => {
   if (!f.startsWith(root) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) { res.writeHead(404); res.end('404'); return; }
   res.writeHead(200, { 'Content-Type': types[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
   fs.createReadStream(f).pipe(res);
-}).listen(5178, () => console.log('http://localhost:5178'));
+}).listen(5178, '127.0.0.1', () => console.log('http://localhost:5178'));
