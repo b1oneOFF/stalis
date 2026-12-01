@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' data: blob:">
+  <title>Stalis</title>
+  <link rel="stylesheet" href="dist/pdf_viewer.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header id="titlebar">
+    <div class="brand"><span class="brand-dot"></span>Stalis</div>
+    <nav id="tabs"></nav>
+  </header>
+  <main id="main">
+    <aside id="sidebar"></aside>
+    <section id="workspace">
+      <div id="views"></div>
+      <div id="home"></div>
+      <div id="toolbar" class="dock"></div>
+      <div id="ctxbar" class="dock sub"></div>
+      <div id="searchbar" class="dock"></div>
+      <div id="zoombar" class="dock"></div>
+      <div id="flash"></div>
+    </section>
+  </main>
+  <div id="drop-overlay"><div>Dépose ton PDF ou ton image</div></div>
+  <div id="busy"><div class="spinner"></div><span></span></div>
+  <div id="toasts"></div>
+  <script type="module" src="dist/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Stalis (dev)</title>
+  <link rel="stylesheet" href="dist/pdf_viewer.css">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    // Fausse API Electron pour tester l'interface dans un navigateur
+    const S = () => JSON.parse(localStorage.stalisSettings || '{}');
+    window.stalis = {
+      getPendingOpen: async () => (location.hash === '#home' ? [] : ['sample.pdf']),
+      settingsGet: async () => S(),
+      settingsSet: async (p) => { const s = { ...S(), ...p }; localStorage.stalisSettings = JSON.stringify(s); return s; },
+      openPdfDialog: async () => ['sample.pdf'],
+      openImageDialog: async () => null,
+      saveDialog: async (n) => 'C:/tmp/' + n,
+      readFile: async (p) => { const r = await fetch(window.__files?.[p] ? window.__files[p] : p); return { data: new Uint8Array(await r.arrayBuffer()), name: p.split(/[\/]/).pop(), mtime: 0 }; },
+      writeFile: async (p, bytes) => { window.__lastSaved = { p, bytes }; return true; },
+      fileExists: async () => true, showInFolder: async () => {}, confirm: async () => 1,
+      recoveryWrite: async (id, json) => { window.__rec = json; return true; }, recoveryClear: async () => true, recoveryList: async () => [], recoveryBlob: async () => null,
+      confirmClose: async () => {}, pathForFile: () => '', onOpenPath: () => {}, onRequestClose: () => {},
+    };
+  </script>
+</head>
+<body>
+  <header id="titlebar"><div class="brand"><span class="brand-dot"></span>Stalis</div><nav id="tabs"></nav></header>
+  <main id="main"><aside id="sidebar"></aside>
+    <section id="workspace"><div id="views"></div><div id="home"></div><div id="toolbar" class="dock"></div><div id="ctxbar" class="dock sub"></div><div id="searchbar" class="dock"></div><div id="zoombar" class="dock"></div><div id="flash"></div></section>
+  </main>
+  <div id="drop-overlay"><div>Dépose ton PDF ou ton image</div></div>
+  <div id="busy"><div class="spinner"></div><span></span></div>
+  <div id="toasts"></div>
+  <script type="module" src="dist/app.js"></script>
+</body>
+</html>
